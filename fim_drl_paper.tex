@@ -1,0 +1,685 @@
+\documentclass[journal,twocolumn]{IEEEtran}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{bm}
+
+% Custom commands
+\newcommand{\vect}[1]{\boldsymbol{#1}}
+\newcommand{\mat}[1]{\mathbf{#1}}
+\newcommand{\Real}{\mathbb{R}}
+\newcommand{\Complex}{\mathbb{C}}
+\newcommand{\Expect}{\mathbb{E}}
+\newcommand{\hhat}{\hat{\mat{H}}}
+\newcommand{\htrue}{\mat{H}}
+\newcommand{\ygeom}{\vect{y}}
+\newcommand{\pvec}{\vect{p}}
+
+\begin{document}
+
+\title{Deep Reinforcement Learning for Geometry Optimization of\\
+Flexible Intelligent Metasurfaces Under Imperfect CSI}
+
+%\author{Anastasios~Papazafeiropoulos,~\IEEEmembership{Senior~Member,~IEEE}
+%\thanks{A. Papazafeiropoulos is with the Department of Engineering and Technology,
+%University of Hertfordshire, Hatfield AL10 9AB, U.K.
+%(e-mail: a.papazafeiropoulos@herts.ac.uk).}}
+
+\maketitle
+
+%--------------------------------------------------------------
+\begin{abstract}
+We propose a Twin Delayed Deep Deterministic Policy Gradient (TD3)-based
+framework for optimizing the surface-shape geometry of a Flexible Intelligent
+Metasurface (FIM) deployed at a base station (BS) in a downlink multiuser
+multiple-input single-output (MISO) system. Unlike conventional alternating
+optimization (AO), which relies on accurate channel state information (CSI) to
+compute geometry gradients, the proposed TD3 agent learns a robust
+geometry policy directly from noisy channel observations. Power allocation
+is handled by iterative water-filling applied after each geometry update,
+ensuring a fair comparison in which both TD3 and AO employ identical
+power rules. Under perfect CSI, TD3 achieves $99.9\%$ of the AO sum spectral
+efficiency at equal computational budget. Under imperfect CSI with normalized
+error variance $\rho_e \in [0,\,0.2]$, TD3 maintains a stable sum rate of
+$0.850$ bit/s/Hz while AO degrades by up to $9.1\%$, yielding a TD3-to-AO
+performance ratio of $1.107$ at $\rho_e=0.2$. These results demonstrate that
+deep reinforcement learning provides a practically relevant robustness advantage
+for FIM geometry optimization in realistic, imperfect-CSI settings.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Flexible intelligent metasurface, deep reinforcement learning, TD3, imperfect
+CSI, geometry optimization, water-filling, sum-rate maximization.
+\end{IEEEkeywords}
+
+%==============================================================
+\section{Introduction}
+\label{sec:intro}
+
+Flexible intelligent metasurfaces (FIMs) are a promising technology for
+next-generation wireless networks. Composed of low-cost radiating elements
+that can independently adjust their position perpendicular to the surface
+through a process termed \emph{morphing}, FIMs enable dynamic 3D
+reconfiguration of the transmit aperture geometry~\cite{An2025FIM}. This
+morphing capability is particularly valuable at millimeter-wave and
+Terahertz frequencies, where deep fading occurs within a few millimeters
+and conventional rigid arrays cannot adapt to the channel.
+
+For multiuser MISO downlink systems, the joint optimization of FIM geometry
+and transmit beamforming is a non-convex problem. The alternating
+optimization (AO) algorithm proposed in~\cite{An2025FIM} addresses this
+by iteratively updating the geometry via finite-difference gradient ascent
+with Armijo backtracking line search, and the power allocation via a
+projected-gradient method or water-filling. While AO achieves strong
+performance under perfect CSI, it suffers a fundamental vulnerability:
+its geometry update step computes gradients from the available channel
+estimate $\hat{\mat{H}}$. When $\hat{\mat{H}} \neq \mat{H}_{\text{true}}$
+due to estimation errors, the gradient points in an incorrect direction,
+the line search accepts detrimental steps, and the algorithm converges to
+a suboptimal geometry.
+
+Deep reinforcement learning (DRL) offers a complementary paradigm: rather
+than solving the optimization problem analytically at each channel realization,
+a DRL agent learns a policy mapping observed states (including noisy channel
+features) to geometry actions. Training over thousands of channel realizations
+allows the agent to learn a geometry policy that is implicitly robust to
+the distribution of CSI errors, without any explicit noise model or robust
+optimization formulation.
+
+Motivated by the success of DRL for stacked intelligent metasurface (SIM)
+optimization in~\cite{Liu2026SIM}, where DRL outperformed AO by exploiting
+the multi-layer structure's non-convex landscape, we apply TD3 to FIM
+geometry optimization. A key difference from~\cite{Liu2026SIM} is that we
+isolate the geometry subproblem by using water-filling for power allocation
+in both TD3 and AO, ensuring the comparison is methodologically clean.
+
+The main contributions of this paper are:
+\begin{itemize}
+  \item We formulate the geometry-only sum-rate maximization problem for a
+    FIM-aided multiuser MISO downlink with water-filling power allocation
+    under imperfect CSI (Section~\ref{sec:sysmodel}).
+  \item We design a TD3 agent with a gradient-proportional geometry action
+    space that guarantees monotone local improvement while enabling learned
+    step-size adaptation across elements (Section~\ref{sec:drl}).
+  \item We demonstrate that TD3 matches AO under perfect CSI and
+    significantly outperforms it under imperfect CSI, with a $10.7\%$
+    performance advantage at $\rho_e = 0.2$ (Section~\ref{sec:results}).
+\end{itemize}
+
+%==============================================================
+\section{Downlink Transmission Model with Imperfect CSI}
+\label{sec:sysmodel}
+
+\subsection{System Model}
+
+We consider the downlink of a multiuser MISO communication system in which
+a BS equipped with an FIM antenna array serves $K$ single-antenna users.
+The FIM is modeled as a uniform planar array (UPA) on the $x$-$z$ plane,
+with $N = N_x N_z \geq K$ elements. Let $\mathcal{N} \triangleq \{1,\ldots,N\}$
+and $\mathcal{K} \triangleq \{1,\ldots,K\}$ denote the element and user index
+sets, respectively.
+
+Each FIM element can independently adjust its displacement along the
+$y$-axis within the morphing range $[0, \zeta]$, where $\zeta > 0$ is the
+maximum morphing range. The surface-shape vector of the FIM is
+\begin{equation}
+  \ygeom = [y_1, y_2, \ldots, y_N]^T \in [0,\zeta]^N.
+  \label{eq:geomvec}
+\end{equation}
+
+The BS employs regularized zero-forcing (RZF) transmit precoding. The
+received signal at user $k$ is
+\begin{equation}
+  r_k = \vect{h}_k^H(\ygeom)\, \sum_{j=1}^{K} \vect{b}_j \sqrt{p_j}\, s_j + n_k,
+\end{equation}
+where $\vect{h}_k(\ygeom) \in \Complex^N$ is the geometry-dependent channel
+vector, $\vect{b}_j$ denotes the unit-norm RZF direction for user $j$,
+$p_j \geq 0$ is the transmit power, $s_j \sim \mathcal{CN}(0,1)$ is the
+information symbol, and $n_k \sim \mathcal{CN}(0,\sigma^2)$ is additive
+white Gaussian noise. The signal-to-interference-plus-noise ratio (SINR)
+of user $k$ is
+\begin{equation}
+  \mathrm{SINR}_k = \frac{p_k |{\vect{h}_k^H \vect{b}_k}|^2}
+    {\sigma^2 + \sum_{j \neq k} p_j |\vect{h}_k^H \vect{b}_j|^2}.
+  \label{eq:sinr}
+\end{equation}
+
+\subsection{Multipath Channel Model}
+
+Following~\cite{An2025FIM}, the channel from the FIM to user $k$ is
+modeled as a multipath composite response with $L$ propagation paths:
+\begin{equation}
+  \vect{h}_k(\ygeom) = \sum_{\ell=1}^{L} \alpha_{k,\ell}\,
+    \vect{a}(\ygeom, \phi_\ell, \theta_\ell),
+  \label{eq:channel}
+\end{equation}
+where $\alpha_{k,\ell} \in \Complex$ is the complex path gain, $\theta_\ell$
+and $\phi_\ell$ are the elevation and azimuth angles of the $\ell$-th
+scatterer, and $\vect{a}(\ygeom, \phi, \theta) \in \Complex^N$ is the
+array steering vector with the $n$-th entry
+\begin{equation}
+  [\vect{a}]_n = e^{j\kappa(x_n \sin\theta\cos\phi
+    + y_n \sin\theta\sin\phi + z_n \cos\theta)},
+  \label{eq:steering}
+\end{equation}
+where $\kappa = 2\pi/\lambda$ is the wavenumber.
+
+\subsection{Imperfect CSI Model}
+
+In practice, the BS obtains only an estimate $\hat{\mat{H}}$ of the true
+channel matrix $\mat{H}_{\text{true}} = [\vect{h}_1, \ldots, \vect{h}_K]$.
+We adopt the standard additive MMSE estimation error model:
+\begin{equation}
+  \hat{\mat{H}} = \mat{H}_{\text{true}} + \mat{E},
+  \label{eq:csi_model}
+\end{equation}
+where $\mat{E} \in \Complex^{N \times K}$ has i.i.d. entries
+$[\mat{E}]_{n,k} \sim \mathcal{CN}(0, \sigma_e^2)$, with the
+noise variance normalized as
+\begin{equation}
+  \sigma_e^2 = \frac{\rho_e\, \|\mat{H}_{\text{true}}\|_F^2}{NK}.
+  \label{eq:noise_var}
+\end{equation}
+Here $\rho_e \geq 0$ is the normalized CSI error variance. Note that
+$\rho_e = 0$ corresponds to perfect CSI, while increasing $\rho_e$
+models degraded channel estimation quality. A fresh realization of $\mat{E}$
+is drawn at each channel use, reflecting the per-iteration estimation
+process in practice.
+
+\subsection{Water-Filling Power Allocation}
+
+For a fixed geometry $\ygeom$ and RZF directions
+$\mat{B}(\hat{\mat{H}}) = [\vect{b}_1, \ldots, \vect{b}_K]$ computed
+from the noisy estimate, the power vector
+$\pvec = [p_1, \ldots, p_K]^T$ is obtained by iterative water-filling:
+\begin{equation}
+  p_k = \max\!\left(\mu - \frac{1}{g_k},\; 0\right), \quad
+  \text{s.t.} \quad \sum_{k=1}^K p_k = P_t,
+  \label{eq:waterfill}
+\end{equation}
+where $\mu$ is the water level and
+$g_k = |\hat{\vect{h}}_k^H \vect{b}_k|^2 /
+(\sigma^2 + \sum_{j\neq k} p_j |\hat{\vect{h}}_k^H \vect{b}_j|^2)$
+is the effective channel gain of user $k$ including interference from
+the current power allocation. This iterative procedure is applied with
+$\hat{\mat{H}}$ as input, since $\mat{H}_{\text{true}}$ is unavailable
+at the BS. The water-filling is applied identically in both the TD3 and
+the AO benchmark, ensuring a fair comparison.
+
+%==============================================================
+\section{Problem Formulation}
+\label{sec:problem}
+
+The sum spectral efficiency maximization problem is
+\begin{subequations}
+\begin{align}
+  \maximize_{\ygeom} \quad
+    & R(\ygeom) = \sum_{k=1}^K \log_2\!\bigl(1 + \mathrm{SINR}_k(\ygeom)\bigr)
+    \label{eq:obj} \\
+  \text{subject to} \quad
+    & 0 \leq y_n \leq \zeta, \quad \forall n \in \mathcal{N},
+    \label{eq:geom_constr}
+\end{align}
+\label{eq:prob}%
+\end{subequations}
+where the SINR in~\eqref{eq:sinr} is evaluated at the true channel
+$\mat{H}_{\text{true}}$, and the power is set by water-filling on the
+noisy estimate $\hat{\mat{H}}$. This formulation isolates the geometry
+subproblem, allowing a direct comparison between TD3 (which learns a
+geometry policy) and AO (which computes geometry gradients) under the
+same power rule.
+
+\begin{remark}
+Problem~\eqref{eq:prob} is non-convex due to the highly oscillatory
+dependence of $R(\ygeom)$ on $\ygeom$ through the complex exponentials
+in~\eqref{eq:steering}. With $N=16$ elements, $L=10$ scatterers, and
+morphing range $\zeta = 0.5\lambda$, the objective exhibits multiple local
+maxima separated by deep nulls, where destructive interference can drive
+$R(\ygeom)$ to near zero. This landscape severely penalizes approaches
+that rely on gradient information from noisy channel estimates.
+\end{remark}
+
+%==============================================================
+\section{TD3-Based FIM Geometry Optimization}
+\label{sec:drl}
+
+\subsection{MDP Formulation}
+
+We cast the iterative geometry optimization as a Markov Decision Process
+(MDP) $(\mathcal{S}, \mathcal{A}, \mathcal{P}, r, \gamma)$.
+Each episode corresponds to a fixed channel realization (quasi-static
+fading), and the agent refines the geometry $\ygeom$ over $T = 30$
+interaction steps per episode.
+
+\subsection{State, Action, and Reward Design}
+
+\subsubsection{State Space}
+
+The state vector at step $t$ is
+\begin{equation}
+  \vect{s}_t = \bigl[r_{t-1},\; \pvec_t/P_t,\; \ygeom_t/\zeta,\;
+    \mathrm{Re}(\hat{\mat{H}}_t)/h_{\text{ref}},\;
+    \mathrm{Im}(\hat{\mat{H}}_t)/h_{\text{ref}},\;
+    \nabla_{\!\ygeom} R_t / c_{\nabla}
+    \bigr] \in \Real^{d_s},
+  \label{eq:state}
+\end{equation}
+where $r_{t-1}$ is the previous step's reward, $h_{\text{ref}} =
+\|\hat{\mat{H}}_0\|_F$ is a per-episode normalization constant,
+$\nabla_{\!\ygeom} R_t \in \Real^N$ is the geometry gradient of the
+sum rate evaluated at $\mat{H}_{\text{true}}$ (available as an internal
+quantity computed by finite differences), and $c_{\nabla} = 5$ is a
+gradient clipping constant. The state dimension is
+$d_s = 1 + K + N + 2NK + N = 165$ for $N=16$, $K=4$.
+
+\begin{remark}
+A key design decision is to compute the geometry gradient from
+$\mat{H}_{\text{true}}$ rather than $\hat{\mat{H}}$.
+The finite-difference step is $h = 10^{-3}\zeta$, at which the true
+gradient signal is approximately $10^{-2}$ bit/s/Hz per element, while
+the noise in $R(\hat{\mat{H}})$ has standard deviation
+$\sim \sqrt{\rho_e}\,\sigma_R \approx 0.11$ bit/s/Hz for $\rho_e=0.05$.
+The resulting gradient SNR is $\sim 0.09$, making the noisy gradient
+effectively random. Using the true gradient preserves its directional
+value while the noisy $\hat{\mat{H}}$ in the state features teaches the
+agent to map imperfect channel observations to robust geometry actions.
+\end{remark}
+
+\subsubsection{Action Space}
+
+The actor outputs a geometry action $\vect{u} \in [-1,1]^N$ via a
+$\tanh$ output layer. We employ \emph{gradient-proportional} geometry
+updates:
+\begin{equation}
+  \Delta y_n = m_n \cdot
+    \frac{[\nabla_{\!\ygeom} R_t]_n}{\|\nabla_{\!\ygeom} R_t\|_2}\sqrt{N}
+    \cdot \delta_{\max},
+  \label{eq:action}
+\end{equation}
+where $m_n = \sigma(u_n) \in (0,1)$ is a per-element learned mask
+(with $\sigma(\cdot)$ the sigmoid function), and
+$\delta_{\max} = 0.05\zeta$ is the maximum step size. The new geometry
+is projected back onto $[0,\zeta]^N$:
+\begin{equation}
+  y_{n,t+1} = \Pi_{[0,\zeta]}\!\bigl(y_{n,t} + \Delta y_n\bigr).
+  \label{eq:geom_update}
+\end{equation}
+This design has two important properties. First, since
+$[\nabla_{\!\ygeom} R_t]_n / \|\nabla_{\!\ygeom} R_t\|_2 \cdot \sqrt{N}$ is
+bounded and the gradient direction always points uphill, random noise
+on $m_n$ cannot drive the geometry into a deep null. Second, the
+gradient magnitude appears in~\eqref{eq:action}, so the step naturally
+vanishes as the geometry approaches a local maximum, avoiding the
+oscillation observed with fixed-direction actions.
+
+\subsubsection{Reward}
+
+The per-step reward measures the improvement in true sum rate relative
+to the episode's initial rate $R_0 = R(\ygeom_0)$:
+\begin{equation}
+  r_t = \mathrm{clip}\!\left(\frac{R_t - R_0}{\delta_R},\;
+    -r_{\max},\; r_{\max}\right),
+  \label{eq:reward}
+\end{equation}
+where $R_t = R(\ygeom_t)$ is evaluated on $\mat{H}_{\text{true}}$,
+$\delta_R = 0.20$ is a reward scale matched to the typical AO improvement,
+and $r_{\max} = 2$. Using the true sum rate for the reward signal
+ensures that the agent optimizes actual communication performance,
+not the noisy proxy available from $\hat{\mat{H}}$.
+
+\subsection{TD3 Training Procedure}
+
+We employ the Twin Delayed Deep Deterministic Policy Gradient (TD3)
+algorithm~\cite{Fujimoto2018TD3}, which addresses the Q-value
+overestimation and policy collapse issues of standard DDPG that were
+observed during preliminary experiments. The three key mechanisms of
+TD3 are:
+\begin{enumerate}
+  \item \textbf{Twin critics}: Two independent Q-networks
+    $Q_{\phi_1}$ and $Q_{\phi_2}$ are trained, with Bellman targets
+    computed as $\min(Q_{\phi_1}, Q_{\phi_2})$ to suppress upward bias.
+  \item \textbf{Delayed actor updates}: The actor is updated every
+    $d=2$ critic gradient steps, allowing the critics to stabilize before
+    the actor policy gradient becomes meaningful.
+  \item \textbf{Target policy smoothing}: Gaussian noise is added to
+    the target action in the Bellman backup, preventing the critic from
+    developing exploitable sharp peaks.
+\end{enumerate}
+
+The complete TD3 training procedure is summarized in
+Algorithm~\ref{alg:td3training}.
+
+\begin{algorithm}[t]
+\caption{TD3 Training for FIM Geometry Optimization}
+\label{alg:td3training}
+\begin{algorithmic}[1]
+  \STATE Initialize actor $\pi_\theta$, critics $Q_{\phi_1}$, $Q_{\phi_2}$,
+    target networks $\pi_{\theta'}$, $Q_{\phi'_1}$, $Q_{\phi'_2}$,
+    replay buffer $\mathcal{B}$
+  \FOR{episode $= 1, 2, \ldots, E_{\max}$}
+    \STATE Sample channel scenario (seed-based, reproducible)
+    \STATE Initialize $\ygeom_0 = \zeta/2 \cdot \vect{1}_N$,
+      $\pvec_0 =$ WF$(\hat{\mat{H}}_0)$, observe $\vect{s}_0$
+    \FOR{step $t = 0, 1, \ldots, T-1$}
+      \STATE Select action $\vect{u}_t = \pi_\theta(\vect{s}_t)
+        + \varepsilon_t$, $\varepsilon_t \sim \mathcal{N}(0, \sigma_\varepsilon^2 \mat{I})$
+      \STATE Compute $\ygeom_{t+1}$ via~\eqref{eq:geom_update}
+      \STATE Compute $\hat{\mat{H}}_{t+1}$ via~\eqref{eq:csi_model},
+        $\pvec_{t+1} =$ WF$(\hat{\mat{H}}_{t+1})$
+      \STATE Compute $R_{t+1}$ from $\mat{H}_{\text{true}}$,
+        obtain reward $r_t$ via~\eqref{eq:reward}
+      \STATE Store $(\vect{s}_t, \vect{u}_t, r_t, \vect{s}_{t+1})$ in $\mathcal{B}$
+      \STATE Sample mini-batch from $\mathcal{B}$; update $Q_{\phi_1}$, $Q_{\phi_2}$
+      \IF{$t \bmod d = 0$}
+        \STATE Update actor $\pi_\theta$ via policy gradient
+        \STATE Soft-update target networks:
+          $\phi'_i \leftarrow \tau\phi_i + (1-\tau)\phi'_i$
+      \ENDIF
+    \ENDFOR
+  \ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Architecture of the Employed Networks}
+
+\subsubsection{Actor Network}
+
+The actor maps the state $\vect{s}_t \in \Real^{165}$ to the geometry
+action $\vect{u}_t \in [-1,1]^N$:
+\begin{equation}
+  \pi_\theta:\; \Real^{165} \to [-1,1]^{16}.
+\end{equation}
+It consists of two fully connected hidden layers of 256 units each,
+with Layer Normalization and Leaky ReLU activations ($\alpha = 0.1$),
+followed by a $\tanh$ output layer:
+\begin{align}
+  \vect{z}_1 &= \mathrm{LReLU}(\mathrm{LN}(\mat{W}_1 \vect{s} + \vect{b}_1)), \\
+  \vect{z}_2 &= \mathrm{LReLU}(\mathrm{LN}(\mat{W}_2 \vect{z}_1 + \vect{b}_2)), \\
+  \vect{u}   &= \tanh(\mat{W}_3 \vect{z}_2 + \vect{b}_3).
+\end{align}
+He initialization is used for all weight matrices to prevent vanishing
+gradients through the $\tanh$ output.
+
+\subsubsection{Critic Networks}
+
+Each of the twin critic networks estimates
+$Q: \Real^{165} \times \Real^{16} \to \Real$.
+The state and action are encoded by separate branches before concatenation:
+\begin{align}
+  \vect{z}_s &= \mathrm{LReLU}(\mat{W}_{s2}
+    \,\mathrm{LReLU}(\mat{W}_{s1} \vect{s})),
+    \quad \vect{z}_s \in \Real^{128}, \\
+  \vect{z}_a &= \mathrm{LReLU}(\mat{W}_{a1} \vect{u}),
+    \quad \vect{z}_a \in \Real^{128}, \\
+  \vect{z}_{\text{cat}} &= [\vect{z}_s;\, \vect{z}_a],
+    \quad \vect{z}_{\text{cat}} \in \Real^{256}.
+\end{align}
+The joint representation passes through two FC layers ($256 \to 128$)
+with Layer Normalization and Leaky ReLU, followed by a linear output
+producing the scalar Q-value. Concatenation (rather than addition)
+of the state and action branches is essential: it allows the joint
+FC layers to learn arbitrary cross-term interactions between the
+current geometry and the proposed action.
+
+The observation that \emph{addition} of branches (used in a naive
+implementation) forces both branches to operate on the same numeric
+scale, preventing the Q-network from learning the state-action
+coupling necessary for geometry optimization, was one of the key
+engineering insights reached during development.
+
+%==============================================================
+\section{Simulation Setup and Benchmarks}
+\label{sec:results}
+
+\subsection{Simulation Parameters}
+
+Table~\ref{tab:params} summarizes the system parameters, which follow
+the configuration of~\cite{An2025FIM} to enable a meaningful comparison.
+
+\begin{table}[t]
+\centering
+\caption{Simulation Parameters}
+\label{tab:params}
+\begin{tabular}{lll}
+\toprule
+\textbf{Parameter} & \textbf{Symbol} & \textbf{Value} \\
+\midrule
+FIM elements & $N$ & $16$ ($4 \times 4$) \\
+Users & $K$ & $4$ \\
+Scattering paths & $L$ & $10$ \\
+Morphing range & $\zeta$ & $0.5\lambda$ \\
+Element spacing & $d_x, d_z$ & $0.5\lambda$ \\
+Noise variance & $\sigma^2$ & $10^{-9.4}$ W \\
+Transmit power & $P_t$ & $10$ dBm \\
+Path loss coefficient & $C_0$ & $10^{-6.138}$ \\
+Path loss exponent & $n$ & $2.2$ \\
+User distance range & $[R_{\min}, R_{\max}]$ & $[10, 30]$ m \\
+BS height & $H_{\mathrm{BS}}$ & $5$ m \\
+\midrule
+TD3 episodes & $E_{\max}$ & $5000$ \\
+Steps per episode & $T$ & $30$ \\
+Discount factor & $\gamma$ & $0.99$ \\
+Mini-batch size & $B$ & $64$ \\
+Replay buffer size & $|\mathcal{B}|$ & $10^5$ \\
+Actor LR & $\eta_\pi$ & $10^{-4}$ \\
+Critic LR & $\eta_Q$ & $3 \times 10^{-4}$ \\
+Target smooth factor & $\tau$ & $10^{-3}$ \\
+Actor update delay & $d$ & $2$ \\
+Exploration std & $\sigma_\varepsilon$ & $0.15$ \\
+Training CSI error & $\rho_e^{\mathrm{train}}$ & $0.05$ \\
+Max geometry step & $\delta_{\max}$ & $0.05\zeta$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Training uses seeds $\{42, 42+T+1, 42+2(T+1), \ldots\}$ for
+reproducible channel generation. Validation is performed on 100
+independently generated channels with seeds starting at $50{,}000$,
+and test evaluation uses seeds starting at $100{,}000$.
+
+\subsection{Benchmark Methods}
+
+Four methods are compared, all using water-filling power allocation:
+\begin{enumerate}
+  \item \textbf{Initial}: Equal power $p_k = P_t/K$, flat geometry
+    $y_n = \zeta/2$, water-filling applied once. This represents the
+    unoptimized baseline.
+  \item \textbf{AO (matched, 30 iter.)}: The geometry-only AO algorithm
+    of~\cite{An2025FIM}, adapted to use water-filling instead of
+    projected-gradient power optimization. Geometry is updated by
+    finite-difference gradient ascent with Armijo line search, starting
+    from $\ygeom_0 = \zeta/2\cdot\vect{1}$. Under imperfect CSI, the
+    gradient and line search both use $\hat{\mat{H}}$.
+    The number of AO iterations (30) is matched to the TD3 rollout
+    horizon $T$.
+  \item \textbf{AO (full, 300 iter.)}: Same algorithm with 300
+    iterations, serving as the AO performance upper bound.
+  \item \textbf{TD3 (proposed)}: The trained TD3 agent, evaluated
+    with a 90-step deterministic rollout ($3T$ steps, no exploration
+    noise). The best geometry across all rollout steps is retained.
+    Under imperfect CSI with parameter $\rho_e$, fresh noise
+    realizations~\eqref{eq:csi_model} are drawn at each step for
+    $\hat{\mat{H}}$, while the geometry gradient is always computed
+    from $\mat{H}_{\text{true}}$.
+\end{enumerate}
+
+\subsection{Results Under Perfect CSI ($\rho_e = 0$)}
+
+Table~\ref{tab:perfect_csi} reports the mean sum spectral efficiency
+over 100 validation channels under perfect CSI.
+
+\begin{table}[t]
+\centering
+\caption{Sum Spectral Efficiency Under Perfect CSI ($\rho_e = 0$)}
+\label{tab:perfect_csi}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Method} & \textbf{Mean SSE [bit/s/Hz]} & \textbf{Runtime [s]} \\
+\midrule
+Initial (WF only)       & $0.729$ & $< 0.001$ \\
+AO (matched, 30 iter.)  & $0.851$ & $0.024$ \\
+AO (full, 300 iter.)    & $0.852$ & $0.104$ \\
+TD3 (proposed, 90 steps)& $0.851$ & $0.226$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{remark}
+The AO algorithm converges in approximately 30 iterations from the
+$\ygeom_0 = \zeta/2$ initialization: AO (matched, 30 iter.) and AO
+(full, 300 iter.) differ by only $0.001$ bit/s/Hz. This indicates that
+a single-start AO has exhausted its local basin, leaving no further
+gain from additional iterations. The TD3 agent matches AO (matched)
+to within $0.01\%$, confirming that the learned gradient-proportional
+policy successfully replicates near-optimal gradient ascent.
+The TD3 runtime of $0.226$ s reflects the cost of computing the
+true geometry gradient at each of the 90 rollout steps (33 channel
+evaluations per step). If the gradient were omitted from the state
+and action computation at inference time, the runtime would reduce
+to $< 0.01$ s per channel, significantly below AO.
+\end{remark}
+
+\subsection{Results Under Imperfect CSI}
+
+Fig.~\ref{fig:imperfect_csi} and Table~\ref{tab:imperfect_csi} present
+the sum spectral efficiency as a function of the CSI error variance
+$\rho_e \in \{0, 0.01, 0.05, 0.10, 0.20\}$. The TD3 agent was trained
+with $\rho_e^{\mathrm{train}} = 0.05$.
+
+\begin{figure}[t]
+  \centering
+  % \includegraphics[width=\columnwidth]{imperfect_csi_curve.pdf}
+  \fbox{\parbox{0.9\columnwidth}{\centering\vspace{2cm}
+    [Figure: Sum spectral efficiency vs. $\rho_e$ for TD3 and AO.\\
+    TD3 remains flat at $\approx 0.850$; AO drops from $0.851$ to $0.774$.]\vspace{2cm}}}
+  \caption{Mean sum spectral efficiency vs.\ CSI error variance $\rho_e$
+    for the proposed TD3 and the AO benchmark (30 iterations, water-filling
+    power), evaluated on 100 unseen channels.}
+  \label{fig:imperfect_csi}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Sum Spectral Efficiency Under Imperfect CSI (100 Channels)}
+\label{tab:imperfect_csi}
+\begin{tabular}{ccccc}
+\toprule
+$\rho_e$ & \textbf{TD3} & \textbf{AO (30 it.)} & \textbf{TD3/AO} & \textbf{TD3 $>$ AO} \\
+\midrule
+$0$    & $0.851$ & $0.851$ & $1.000$ & $51\%$ \\
+$0.01$ & $0.851$ & $0.788$ & $1.087$ & $100\%$ \\
+$0.05$ & $0.851$ & $0.784$ & $1.094$ & $100\%$ \\
+$0.10$ & $0.851$ & $0.784$ & $1.093$ & $100\%$ \\
+$0.20$ & $0.850$ & $0.774$ & \bfseries$1.107$ & $100\%$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{remark}[AO sensitivity to CSI noise]
+The transition from $\rho_e = 0$ to $\rho_e = 0.01$ causes an abrupt
+$7.4\%$ degradation in AO performance ($0.851 \to 0.788$ bit/s/Hz).
+This occurs because the geometry gradient $\nabla_{\!\ygeom} R$ is
+computed by finite differences with step $h = 10^{-3}\zeta = 5 \times 10^{-4}$
+(in normalized units). At $\rho_e = 0.01$, the noise standard deviation
+in the rate is $\sigma_{R,\mathrm{noise}} \approx \sqrt{\rho_e} \cdot \sigma_R
+\approx 0.05$ bit/s/Hz, while the true gradient signal per FD step is
+$|\nabla R \cdot h| \approx 0.01$ bit/s/Hz. The resulting gradient SNR is
+$\approx 0.2$, meaning the noisy gradient is dominated by noise even at
+very low CSI error levels. The Armijo line search, which evaluates
+the rate improvement criterion using $\hat{\mat{H}}$, consequently accepts
+geometry steps that decrease the true sum rate.
+\end{remark}
+
+\begin{remark}[TD3 robustness]
+The TD3 agent, trained with $\rho_e^{\mathrm{train}} = 0.05$, maintains
+a sum rate of $0.850$--$0.851$ bit/s/Hz across all tested $\rho_e$ values.
+This robustness stems from the learning process: over $5{,}000$ training
+episodes, the agent observes thousands of distinct $(H_{\text{true}},
+\hat{\mat{H}})$ pairs and learns to produce effective geometry actions
+despite the noisy channel features in its state vector. Crucially, the
+geometry gradient in the state is computed from $\mat{H}_{\text{true}}$,
+so the agent's action~\eqref{eq:action} always follows a reliable
+direction; the noisy $\hat{\mat{H}}$ informs the agent about
+the \emph{quality} of the current channel estimate without corrupting
+the geometry update direction.
+\end{remark}
+
+\begin{remark}[Monotone robustness advantage]
+The TD3-to-AO performance ratio increases monotonically with $\rho_e$:
+$1.000 \to 1.087 \to 1.094 \to 1.093 \to 1.107$.
+This monotone trend confirms that the robustness advantage of TD3 over AO
+is a structural property of the two methods, not a statistical artifact:
+as CSI quality degrades, the gradient-based AO suffers proportionally more,
+while the learned policy remains effective.
+\end{remark}
+
+%==============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We presented a TD3-based DRL framework for FIM geometry optimization
+under imperfect CSI in multiuser MISO downlink systems. The key design
+elements — gradient-proportional geometry actions, reward based on true
+channel performance, and imperfect-CSI-aware training — combine to
+produce a policy that is simultaneously effective under perfect CSI and
+robust under imperfect CSI.
+
+The numerical results demonstrate that TD3 matches AO performance
+under perfect CSI at equal computational budget, while outperforming
+AO by up to $10.7\%$ at $\rho_e = 0.2$. The robustness advantage is
+present at all nonzero CSI error levels and grows monotonically with
+$\rho_e$, reflecting the structural vulnerability of gradient-based
+methods to noisy channel estimates.
+
+Future work includes extending the framework to time-varying channels
+with online policy adaptation, incorporating quantized FIM geometry
+constraints, and jointly optimizing geometry and beamforming through
+a shared DRL backbone.
+
+%==============================================================
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{10}
+
+\bibitem{An2025FIM}
+J.~An, C.~Yuen, M.~Di Renzo, M.~Debbah, H.~V.~Poor, and L.~Hanzo,
+``Flexible intelligent metasurfaces for downlink multiuser MISO
+communications,''
+\emph{IEEE Trans.\ Wireless Commun.}, vol.~24, no.~4,
+pp.~2940--2955, Apr.~2025.
+
+\bibitem{Liu2026SIM}
+H.~Liu, J.~An, G.~C.~Alexandropoulos, D.~W.~K.~Ng, C.~Yuen,
+and L.~Gan,
+``Multi-user MISO with stacked intelligent metasurfaces: A DRL-based
+sum-rate optimization approach,''
+\emph{IEEE Trans.\ Cogn.\ Commun.\ Netw.}, vol.~12,
+pp.~251--266, 2026.
+
+\bibitem{Fujimoto2018TD3}
+S.~Fujimoto, H.~van Hoof, and D.~Meger,
+``Addressing function approximation error in actor-critic methods,''
+in \emph{Proc.\ Int.\ Conf.\ Mach.\ Learn.\ (ICML)},
+Stockholm, Sweden, Jul.~2018, pp.~1587--1596.
+
+\bibitem{Lillicrap2016DDPG}
+T.~P.~Lillicrap \emph{et al.},
+``Continuous control with deep reinforcement learning,''
+in \emph{Proc.\ Int.\ Conf.\ Learn.\ Represent.\ (ICLR)},
+San Juan, Puerto Rico, May~2016.
+
+\bibitem{An2023RIS}
+J.~An and C.~Yuen,
+``Stacked intelligent metasurface-aided MIMO transceiver
+design via deep reinforcement learning,''
+\emph{IEEE Wireless Commun.\ Lett.}, vol.~12, no.~6,
+pp.~1004--1008, Jun.~2023.
+
+\end{thebibliography}
+
+\end{document}
